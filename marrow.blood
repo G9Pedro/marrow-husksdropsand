@@ -1,0 +1,21 @@
+// Unofficial Marrow port of Husks Drop Sand (MIT): https://github.com/Mars-The-Planet/Husks-Drop-Sand
+// Not made by, endorsed by, or affiliated with the upstream author.
+Mod {
+    id: "husksdropsand"
+    name: "Husks Drop Sand (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Husks drop sand, more with Looting. Unofficial Marrow port of Husks Drop Sand."
+    side: .Server
+    sdk: "^0.3.18"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["G9Pedro", "Mars (upstream)"]
+    icon: "assets/husksdropsand/icon.png"
+    repo: "https://github.com/G9Pedro/marrow-husksdropsand"
+    homepage: "https://github.com/G9Pedro/marrow-husksdropsand"
+    issues: "https://github.com/G9Pedro/marrow-husksdropsand/issues"
+    caps: [.WorldRead, .WorldWrite, .Save]
+    hooks: [.WorldLoad, .LootModify, .ConfigReload, .Shutdown]
+    has_config_screen: true
+    deps: []
+}

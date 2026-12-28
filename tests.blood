@@ -1,0 +1,112 @@
+namespace husksdropsand
+
+// SimHost tests for Husks Drop Sand.
+
+priv const HUSK: str = "minecraft:entities/husk"
+
+/// Rolls a loot table once and returns how much sand was added.
+priv fn kill(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, table: str, looting: u16) -> u64 {
+    let info: marrow.LootContextInfo = marrow.loot_context_info_empty()
+    info.table_hash = marrow.channel_hash(table)
+    info.tool_looting = looting
+    let none: [marrow.LootStack; 0] = []
+    marrow.sim_begin_loot_modify(s, info, none)
+    provide { marrow.SimHost(s) } { on_loot_modify() }
+    let out: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(s)
+    let sum: u64 = 0u64
+    for i in 0u64..out.len() {
+        assert out[i].item_hash == marrow.channel_hash("minecraft:sand")
+        sum += out[i].count.to_u64()
+    }
+    sum
+}
+
+/// Which counts came up in 400 kills, as bits, one for each count up to 63.
+priv fn seen(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, looting: u16) -> u64 {
+    let bits: u64 = 0u64
+    for _ in 0u64..400u64 {
+        let n: u64 = kill(s, HUSK, looting)
+        assert n < 64u64
+        bits = bits | (1u64 << n.to_u32())
+    }
+    bits
+}
+
+priv fn set(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, key: str, value: str) {
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set(key, value)
+        on_config_reload()
+    }
+}
+
+priv fn end(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "a husk drops none or one sand, and only a husk" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    assert seen(s, 0u16) == 0b11u64
+    for _ in 0u64..50u64 {
+        assert kill(s, "minecraft:entities/zombie", 3u16) == 0u64
+        assert kill(s, "minecraft:blocks/sand", 3u16) == 0u64
+    }
+    end(s)
+}
+
+test "Looting adds up to its level on top of the range" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    assert seen(s, 1u16) == 0b111u64
+    assert seen(s, 3u16) == 0b1_1111u64
+    // The least and the most of one roll, for level 3.
+    assert sand(0u64, 1u64, 3u64, 0u64) == 0u64
+    assert sand(0u64, 1u64, 3u64, 0xFFFF_0000_0000_0001u64) == 4u64
+    end(s)
+}
+
+test "the range is an option, a change is seen at once and a maximum below the minimum gives the minimum" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    set(s, MIN_ROLLS, "2")
+    set(s, MAX_ROLLS, "4")
+    assert seen(s, 0u16) == 0b1_1100u64
+    set(s, MIN_ROLLS, "5")
+    assert seen(s, 0u16) == 0b10_0000u64
+    set(s, MIN_ROLLS, "0")
+    set(s, MAX_ROLLS, "0")
+    assert seen(s, 0u16) == 0b1u64
+    set(s, MIN_ROLLS, "-3")
+    set(s, MAX_ROLLS, "99999")
+    for _ in 0u64..20u64 {
+        assert kill(s, HUSK, 0u16) <= 1000u64
+    }
+    end(s)
+}
+
+test "the config file gets the defaults of the original" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        on_world_load()
+        assert marrow.cfg_f32(MIN_ROLLS, 9.0f32) == 0.0f32
+        assert marrow.cfg_f32(MAX_ROLLS, 9.0f32) == 1.0f32
+        on_shutdown()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn other_table(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    provide { marrow.SimHost(s) } { on_loot_modify() }
+}
+
+test "the loot of anything else costs no heap memory" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let info: marrow.LootContextInfo = marrow.loot_context_info_empty()
+    info.table_hash = marrow.channel_hash("minecraft:blocks/stone")
+    let none: [marrow.LootStack; 0] = []
+    marrow.sim_begin_loot_modify(s, info, none)
+    other_table(s)
+    assert marrow.sim_finish_loot_modify(s).len() == 0u64
+}

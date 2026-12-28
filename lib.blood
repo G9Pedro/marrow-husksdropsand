@@ -1,0 +1,115 @@
+namespace husksdropsand
+
+// Husks drop sand, more with Looting.
+// Written new in Blood after the behaviour of Mars-The-Planet/Husks-Drop-Sand.
+
+/// Option: the least sand a husk drops, before Looting.
+pub const MIN_ROLLS: str = "min_rolls"
+/// Option: the most sand a husk drops, before Looting.
+pub const MAX_ROLLS: str = "max_rolls"
+priv const LIMIT: i64 = 1000i64
+
+@derive(Copy)
+struct Options {
+    min: u64
+    max: u64
+}
+
+struct State {
+    options: Option<Options>
+    rolls: u64
+}
+
+priv fn fresh() -> State {
+    State { options: .None, rolls: 0u64 }
+}
+
+/// The two options of the original, with its defaults.
+pub fn config_schema() -> content.CfgSchema {
+    let s: content.CfgSchema = content.CfgSchema.for_mod("husksdropsand")
+    content.CfgSchema.add(mut s, content.CfgField.with_label(
+        content.CfgField.server(content.CfgField.int(MIN_ROLLS, 0i64, LIMIT, 0i64)),
+        "Minimum number of sand blocks that can be dropped",
+    ))
+    content.CfgSchema.add(mut s, content.CfgField.with_label(
+        content.CfgField.server(content.CfgField.int(MAX_ROLLS, 0i64, LIMIT, 1i64)),
+        "Maximum number of sand blocks that can be dropped",
+    ))
+    s
+}
+
+priv fn read_count(key: str, fallback: f32) -> u64 needs { marrow.Save } {
+    std.num.clamp(marrow.cfg_f32(key, fallback), 0.0f32, 1000.0f32).to_u64()
+}
+
+/// The options, read once after a world loads or they change.
+priv fn options(mut st: State) -> Options needs { marrow.Save } {
+    if st.options is .Some(o) {
+        return o
+    }
+    let min: u64 = read_count(MIN_ROLLS, 0.0f32)
+    // A maximum below the minimum gives the minimum.
+    let o: Options = Options { min, max: std.num.max(min, read_count(MAX_ROLLS, 1.0f32)) }
+    st.options = .Some(o)
+    o
+}
+
+@overflow(wrap)
+priv fn mix(a: u64, b: u64) -> u64 {
+    let z: u64 = a + b + 0x9E37_79B9_7F4A_7C15u64
+    z = (z ^ (z >> 30u32)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u32)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u32)
+}
+
+/// The sand of one husk: a number of the range, and for Looting the bonus Minecraft gives its own
+/// mob drops, the level times a number below 1, rounded.
+pub fn sand(min: u64, max: u64, looting: u64, roll: u64) -> u64 {
+    let base: u64 = min + (roll & 0xFFFF_FFFFu64) % (max - min + 1u64)
+    // 16 bits make the part below 1.
+    let part: u64 = roll >> 48u32
+    base + (looting * part + 32768u64) / 65536u64
+}
+
+/// Adds the sand to what a husk drops. Minecraft does not roll the table of a mob at all while the
+/// game rule for mob drops is off.
+pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(info) = marrow.WorldWrite.loot_info() else { return }
+    if info.table_hash != marrow.channel_hash("minecraft:entities/husk") {
+        return
+    }
+    let .Some(lease) = marrow.state_claim_server<State>(fresh) else { return }
+    let held: marrow.StateLease<State> = move lease
+    defer marrow.state_release<State>(move held)
+    let o: Options = options(mut held.value)
+    held.value.rolls += 1u64
+    let time: u64 = if marrow.WorldRead.world_info(info.dim) is .Some(w) { w.game_time.to_u64() } else { 0u64 }
+    let seed: u64 = mix(mix(marrow.Core.rng_seed(), time), mix(info.origin_x.to_bits(), info.origin_z.to_bits()))
+    let count: u64 = sand(o.min, o.max, info.tool_looting.to_u64(), mix(seed, held.value.rolls))
+    if count == 0u64 {
+        return
+    }
+    let _: bool = marrow.WorldWrite.loot_edit(marrow.LootEdit {
+        op: marrow.LOOT_EDIT_ADD, count: std.num.min(count, 4096u64).to_u32(), meta_id: 0u32, flags: 0u32,
+        a_hash: marrow.channel_hash("minecraft:sand"), b_hash: 0u64,
+    })
+}
+
+/// Writes the missing options into the config file.
+pub fn on_world_load() needs { marrow.Core, marrow.Save } {
+    marrow.state_drop_server<State>()
+    let _: content.CfgStore = marrow.cfg_load(config_schema())
+}
+
+/// The original needs a restart for a change. Here the next husk sees it.
+pub fn on_config_reload() needs { marrow.Core } {
+    let .Some(lease) = marrow.state_claim_server<State>(fresh) else { return }
+    let held: marrow.StateLease<State> = move lease
+    defer marrow.state_release<State>(move held)
+    held.value.options = .None
+}
+
+/// Forgets the options.
+pub fn on_shutdown() needs { marrow.Core } {
+    marrow.state_drop_server<State>()
+}
